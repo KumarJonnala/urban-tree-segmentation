@@ -50,6 +50,14 @@ python pipeline.py cleanup --tile-size 250           # prompts before deleting
 python pipeline.py cleanup --tile-size 250 --keep-masks   # keep _seg.npy for validation.ipynb §4
 python pipeline.py all --tile-size 250 --cleanup     # run the pipeline, then clean up
 
+# Alternative to TCD: crowns and heights from elevation data (DGM1 + bDOM20, LVermGeo).
+# Downloads ~260 MB of bDOM per 2 km tile into cache/ on first use; outputs are labelled
+# "terrain" and written to segments/{size}m_terrain/ and shadows/{size}m_terrain/, so TCD outputs
+# are left untouched. The area rasters used (DGM1, DOM1, bDOM20, NDVI20, nDOM1, nDOM20) are
+# written to data/terrain/{area}_*.tif.
+python pipeline.py segment --vegetation-model terrain --area ovgu_bbox --tile-size 250
+python pipeline.py shadow  --vegetation-model terrain --area ovgu_bbox --tile-size 250
+
 # Benchmark all vegetation models side-by-side
 python pipeline.py compare models
 
@@ -78,6 +86,7 @@ Interactive exploration: open `test_notebooks/shadow_analysis.ipynb` in Jupyter.
 | `samgeo` | SAM + VARI filter | Precise boundaries, slow |
 | `deepforest` | Crown detector | Low recall on German urban trees |
 | `ensemble` | VARI ∩ DeepForest | High precision, low recall |
+| `terrain` | Elevation data (no image model) | Alternative to TCD: crowns from treetops in nDOM = bDOM20 − DGM1, vegetation from the bDOM's NDVI, **measured** heights. Sachsen-Anhalt only (LVermGeo data) |
 | `deeplab` | CNN (VOC) | Not usable on aerial imagery |
 
 **Model references**

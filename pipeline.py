@@ -27,6 +27,8 @@ Examples:
   python pipeline.py download --dry-run --all-sizes            # preview all tile grids
   python pipeline.py download --tile-size 500                  # download 500m tiles only
   python pipeline.py segment --vegetation-model vari
+  python pipeline.py segment --vegetation-model terrain --area ovgu_bbox   # crowns + heights from DGM1/bDOM20
+  python pipeline.py shadow  --vegetation-model terrain --area ovgu_bbox
   python pipeline.py compare models --area ovgu_bbox
   python pipeline.py compare sizes --resolution 1.0 --reference-size 250
   python pipeline.py shadow --datetime-utc "2026-06-21T09:00:00" --all-sizes
@@ -57,8 +59,21 @@ from src.segmentation import (
     vari_mask,
 )
 
-VEGETATION_MODELS = ("vari", "deepforest", "samgeo", "segformer_b5", "deeplab",
-                     "tcd_segformer", "ensemble")
+# Models that classify orthophoto pixels — the ones `compare models` can run side by side.
+IMAGE_MODELS = ("vari", "deepforest", "samgeo", "segformer_b5", "deeplab",
+                "tcd_segformer", "ensemble")
+# `terrain` delineates crowns and measures heights from elevation data (bDOM20 − DGM1,
+# vegetation from the bDOM's NDVI) instead of the orthophoto; see src/segmentation/terrain.py.
+VEGETATION_MODELS = IMAGE_MODELS + ("terrain",)
+
+
+def _size_dir(size: int, vegetation_model: str) -> str:
+    """Folder name under segments/ and shadows/ for one tile size.
+
+    Image models share `{size}m` (their files carry the model in the name); terrain writes
+    to its own `{size}m_terrain` so its outputs and figures sit apart from TCD's.
+    """
+    return f"{size}m_terrain" if vegetation_model == "terrain" else f"{size}m"
 TUNABLE_MODELS = ("vari", "deepforest", "samgeo")
 
 
@@ -145,6 +160,11 @@ def _load_vegetation_model(name: str):
         m = load_deepforest()
         return m, lambda img, model=m: ensemble_mask(img, df_model=model)
 
+    if name == "terrain":
+        # Not an image model: cmd_segment builds the mask, crowns and heights from
+        # elevation data per area (src/segmentation/terrain.py), so there is no mask_fn.
+        return None, None
+
     raise ValueError(f"Unknown vegetation model: {name!r}. Choose from {VEGETATION_MODELS}")
 
 
@@ -169,7 +189,7 @@ def cmd_download(dry_run: bool = False, tile_size_m: int | None = None, all_size
                 print(f"  {n} tile(s) saved — {elapsed:.1f}s total, {elapsed/n:.2f}s/tile")
 
 
-def _save_tile_summary(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m: int) -> list:
+def _save_tile_summary(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m: int, file_tag: str = "") -> list:
     """Save a 6-panel tile-summary PNG alongside the merged FGB.
 
     Panels (2 × 3):
@@ -189,7 +209,7 @@ def _save_tile_summary(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m:
 
     _to_utm = _Transformer.from_crs("EPSG:4326", "EPSG:25832", always_xy=True)
 
-    out_path = _Path(seg_dir) / f"{area_name}_tile_summary_{tile_size_m}m.png"
+    out_path = _Path(seg_dir) / f"{area_name}{file_tag}_tile_summary_{tile_size_m}m.png"
     full_img_path = OUTPUT_DIR / area_name / f"{area_name}_full.png"
     if not full_img_path.exists():
         print(f"  [tile_summary] orthophoto not found, skipping: {full_img_path}")
@@ -391,7 +411,7 @@ def _save_tile_summary(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m:
 
     # Write tile summary JSON (before figure, so it saves even if matplotlib fails)
     import json as _json
-    json_path = _Path(seg_dir) / f"{area_name}_tile_summary_{tile_size_m}m.json"
+    json_path = _Path(seg_dir) / f"{area_name}{file_tag}_tile_summary_{tile_size_m}m.json"
     json_data = {
         "area_name": area_name,
         "tile_size_m": tile_size_m,
@@ -462,7 +482,7 @@ def _save_tile_summary(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m:
     return records
 
 
-def _save_tile_summary_pct(area_name: str, seg_dir, records: list, tile_size_m: int) -> None:
+def _save_tile_summary_pct(area_name: str, seg_dir, records: list, tile_size_m: int, file_tag: str = "") -> None:
     """Save a second 6-panel tile summary PNG with normalised percentage metrics.
 
     Uses the same records list returned by _save_tile_summary (no recomputation).
@@ -478,7 +498,7 @@ def _save_tile_summary_pct(area_name: str, seg_dir, records: list, tile_size_m: 
     import matplotlib.patches as mpatches
     import geopandas as gpd
 
-    out_path = _Path(seg_dir) / f"{area_name}_tile_summary_pct_{tile_size_m}m.png"
+    out_path = _Path(seg_dir) / f"{area_name}{file_tag}_tile_summary_pct_{tile_size_m}m.png"
     _to_utm  = _Transformer.from_crs("EPSG:4326", "EPSG:25832", always_xy=True)
 
     # Need orthophoto + extent (reuse same logic as _save_tile_summary)
@@ -635,7 +655,9 @@ def _save_watershed_comparison(
     from src.data_preprocessing import tiles_for_area
     from src.shadow.casting import vectorize_trees
 
-    out_path = _Path(seg_dir) / f"{area_name}_watershed_comparison_{tile_size_m}m.png"
+    # Tag non-default models so their runs cannot overwrite the default model's figure.
+    tag = "" if vegetation_model == DEFAULT_VEGETATION_MODEL else f"_{vegetation_model}"
+    out_path = _Path(seg_dir) / f"{area_name}{tag}_watershed_comparison_{tile_size_m}m.png"
     tiles = tiles_for_area(AREAS[area_name], tile_size_m)
 
     rows = []
@@ -801,6 +823,7 @@ def _save_height_comparison(
     seg_dir,
     merged_gdf,
     tile_size_m: int,
+    file_tag: str = "",
 ) -> None:
     """2-panel plot of normalised % deviation of per-species model from global (all trees).
 
@@ -816,7 +839,7 @@ def _save_height_comparison(
     from shapely.geometry import box as _box
     from src.data_preprocessing import tiles_for_area
 
-    out_path = _Path(seg_dir) / f"{area_name}_height_comparison_{tile_size_m}m.png"
+    out_path = _Path(seg_dir) / f"{area_name}{file_tag}_height_comparison_{tile_size_m}m.png"
 
     required = {"h_global_m", "allometric_height_m"}
     if not required.issubset(merged_gdf.columns):
@@ -937,7 +960,7 @@ def _save_height_comparison(
 
     # JSON output
     import json
-    json_path = _Path(seg_dir) / f"{area_name}_height_comparison_{tile_size_m}m.json"
+    json_path = _Path(seg_dir) / f"{area_name}{file_tag}_height_comparison_{tile_size_m}m.json"
     payload = {
         "area_name": area_name,
         "tile_size_m": tile_size_m,
@@ -964,7 +987,121 @@ def _save_height_comparison(
     print(f"  height comparison JSON → {json_path.name}")
 
 
-def _save_location_map(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m: int) -> None:
+def _save_terrain_crowns(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m: int, canopy,
+                         zoom_m: float = 120.0) -> None:
+    """Crown outlines after the terrain watershed split — the figure the dissolved render hides.
+
+    2 x 2 panels: the whole area over the orthophoto and over the nDOM, then a zoom on the
+    densest cluster of treetops at full orthophoto resolution, with treetops and registry
+    trees marked. Saved as {area}_terrain_crowns_{size}m.png in seg_dir.
+    """
+    import numpy as np
+    import matplotlib.pyplot as plt
+    from pathlib import Path as _Path
+    from PIL import Image as _PILImage
+    from pyproj import Transformer as _Transformer
+    from shapely.geometry import box as _box
+
+    if merged_gdf is None or len(merged_gdf) == 0 or "treetop_x" not in merged_gdf.columns:
+        print("  [terrain_crowns] no terrain crowns, skipping")
+        return
+    out_path = _Path(seg_dir) / f"{area_name}_terrain_crowns_{tile_size_m}m.png"
+    _to_utm = _Transformer.from_crs("EPSG:4326", "EPSG:25832", always_xy=True)
+    area = AREAS[area_name]
+    west_m, south_m = _to_utm.transform(area["west"], area["south"])
+    east_m, north_m = _to_utm.transform(area["east"], area["north"])
+    crowns = merged_gdf.to_crs("EPSG:25832")
+    tx, ty = crowns["treetop_x"].to_numpy(float), crowns["treetop_y"].to_numpy(float)
+
+    # Zoom window: the zoom_m square holding the most treetops (coarse 2-D histogram).
+    bins = [np.arange(west_m, east_m + zoom_m / 4, zoom_m / 4), np.arange(south_m, north_m + zoom_m / 4, zoom_m / 4)]
+    hist, xe, ye = np.histogram2d(tx, ty, bins=bins)
+    k = 4                                                       # zoom = k x k histogram cells
+    if hist.shape[0] >= k and hist.shape[1] >= k:
+        win = np.lib.stride_tricks.sliding_window_view(hist, (k, k)).sum(axis=(2, 3))
+        i, j = np.unravel_index(np.argmax(win), win.shape)
+        zx0, zy0 = xe[i], ye[j]
+    else:
+        zx0, zy0 = west_m, south_m
+    zx1, zy1 = zx0 + zoom_m, zy0 + zoom_m
+    zbox = _box(zx0, zy0, zx1, zy1)
+
+    ndom_ext = (canopy.W, canopy.E, canopy.S, canopy.N)
+    ndom_show = np.clip(np.nan_to_num(canopy.ndom, nan=0.0), 0, None)
+    full_img_path = OUTPUT_DIR / area_name / f"{area_name}_full.png"
+
+    fig, ax = plt.subplots(2, 2, figsize=(16, 16))
+
+    # (a) whole area over the orthophoto
+    a = ax[0, 0]
+    if full_img_path.exists():
+        a.imshow(np.array(_PILImage.open(full_img_path).convert("RGB")),
+                 extent=[west_m, east_m, south_m, north_m], origin="upper")
+    crowns.boundary.plot(ax=a, color="#ffeb3b", linewidth=0.35)
+    a.add_patch(plt.Rectangle((zx0, zy0), zoom_m, zoom_m, fill=False, ec="red", lw=1.5))
+    a.set_title(f"(a) {len(crowns):,} crowns after the terrain watershed split — orthophoto")
+
+    # (b) whole area over the nDOM
+    a = ax[0, 1]
+    im = a.imshow(ndom_show, extent=ndom_ext, origin="upper", cmap="YlGn", vmin=0, vmax=30,
+                  interpolation="nearest")
+    crowns.boundary.plot(ax=a, color="#c62828", linewidth=0.3)
+    a.add_patch(plt.Rectangle((zx0, zy0), zoom_m, zoom_m, fill=False, ec="blue", lw=1.5))
+    fig.colorbar(im, ax=a, fraction=.046, label="nDOM, height above ground (m)")
+    a.set_title("(b) Same crowns over the nDOM (bDOM20 − DGM1)")
+
+    # (c) zoom over the full-resolution orthophoto tiles
+    a = ax[1, 0]
+    for t in tiles_for_area(area, tile_size_m):
+        tw, ts = _to_utm.transform(t["west"], t["south"])
+        te, tn = _to_utm.transform(t["east"], t["north"])
+        if not _box(tw, ts, te, tn).intersects(zbox):
+            continue
+        p = OUTPUT_DIR / area_name / f"{tile_size_m}m" / f"{area_name}_tile_{t['ix']}_{t['iy']}.png"
+        if p.exists():
+            a.imshow(np.array(_PILImage.open(p).convert("RGB")), extent=[tw, te, ts, tn], origin="upper")
+    zc = crowns[crowns.intersects(zbox)]
+    zc.boundary.plot(ax=a, color="#ffeb3b", linewidth=1.2)
+    a.scatter(zc["treetop_x"], zc["treetop_y"], marker="^", s=28, color="#ff1744",
+              edgecolors="white", linewidths=0.5, label=f"treetops ({len(zc)})", zorder=5)
+    zreg = None
+    if bk_gdf is not None:
+        zreg = bk_gdf.to_crs("EPSG:25832")
+        zreg = zreg[zreg.geometry.within(zbox)]
+        a.scatter(zreg.geometry.x, zreg.geometry.y, marker="x", s=30, color="#00e5ff",
+                  linewidths=1.2, label=f"registry trees ({len(zreg)})", zorder=6)
+    a.legend(loc="upper left", fontsize=9, framealpha=.9)
+    a.set_title(f"(c) {zoom_m:.0f} m zoom on the densest treetops — orthophoto")
+
+    # (d) the same zoom over the nDOM, so the split follows the canopy height valleys
+    a = ax[1, 1]
+    a.imshow(ndom_show, extent=ndom_ext, origin="upper", cmap="YlGn", vmin=0, vmax=30,
+             interpolation="nearest")
+    zc.boundary.plot(ax=a, color="#c62828", linewidth=1.2)
+    a.scatter(zc["treetop_x"], zc["treetop_y"], marker="^", s=28, color="#ff1744",
+              edgecolors="white", linewidths=0.5, zorder=5)
+    if zreg is not None:
+        a.scatter(zreg.geometry.x, zreg.geometry.y, marker="x", s=30, color="#1565c0",
+                  linewidths=1.2, zorder=6)
+    a.set_title("(d) Same zoom over the nDOM — crowns split along height valleys")
+
+    for a in ax[0]:
+        a.set_xlim(west_m, east_m); a.set_ylim(south_m, north_m)
+    for a in ax[1]:
+        a.set_xlim(zx0, zx1); a.set_ylim(zy0, zy1)
+    for a in ax.flat:
+        a.set_aspect("equal")
+        a.ticklabel_format(style="plain", useOffset=False)
+        a.tick_params(labelsize=7)
+        plt.setp(a.get_xticklabels(), rotation=30, ha="right")
+    fig.suptitle(f"{area_name} | {tile_size_m} m tiles | terrain crowns (nDOM treetops + watershed)", fontsize=14)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  terrain crowns → {out_path.name}")
+
+
+def _save_location_map(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m: int, file_tag: str = "") -> None:
     """Save a 2-panel location map: BK crown circles (left) and pipeline trees (right).
 
     Both panels share an orthophoto background and tile-grid overlay.
@@ -980,7 +1117,7 @@ def _save_location_map(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m:
     from shapely.geometry import box as _box
     from src.data_preprocessing import tiles_for_area
 
-    out_path = _Path(seg_dir) / f"{area_name}_location_map_{tile_size_m}m.png"
+    out_path = _Path(seg_dir) / f"{area_name}{file_tag}_location_map_{tile_size_m}m.png"
     full_img_path = OUTPUT_DIR / area_name / f"{area_name}_full.png"
     if not full_img_path.exists():
         print(f"  [location_map] orthophoto not found, skipping: {full_img_path}")
@@ -1083,7 +1220,8 @@ def _save_location_map(area_name: str, seg_dir, merged_gdf, bk_gdf, tile_size_m:
     print(f"  location map  → {out_path.name}")
 
 
-def cmd_segment(vegetation_model: str = DEFAULT_VEGETATION_MODEL, tile_size_m: int | None = None, all_sizes: bool = False) -> None:
+def cmd_segment(vegetation_model: str = DEFAULT_VEGETATION_MODEL, tile_size_m: int | None = None,
+                all_sizes: bool = False, area_filter: str | None = None) -> None:
     import geopandas as gpd
     from shapely.geometry import box as shapely_box
     from pyproj import Transformer
@@ -1093,6 +1231,11 @@ def cmd_segment(vegetation_model: str = DEFAULT_VEGETATION_MODEL, tile_size_m: i
     from src.config import ALLOMETRIC_PROFILES, CROWN_RADIUS_BY_GENUS
 
     sizes = TILE_SIZES_M if all_sizes else [tile_size_m or TILE_SIZE_M]
+    areas = {k: v for k, v in AREAS.items() if area_filter is None or k == area_filter}
+    if not areas:
+        print(f"No area named {area_filter!r}. Available: {list(AREAS)}")
+        return
+    terrain = vegetation_model == "terrain"
     _, mask_fn = _load_vegetation_model(vegetation_model)
     _to_utm = Transformer.from_crs("EPSG:4326", "EPSG:25832", always_xy=True)
 
@@ -1101,15 +1244,20 @@ def cmd_segment(vegetation_model: str = DEFAULT_VEGETATION_MODEL, tile_size_m: i
         per_source = ", ".join(f"{s} {n:,}" for s, n in bk_gdf["source"].value_counts().items())
         print(f"  Baumkataster: {len(bk_gdf):,} trees loaded ({per_source})")
 
-    for area_name, area in AREAS.items():
+    for area_name, area in areas.items():
         buildings = fetch_buildings(area, cache_path=OUTPUT_DIR / f"buildings_{area_name}.fgb")
         roads = fetch_roads(area, cache_path=OUTPUT_DIR / f"roads_{area_name}.fgb")
         print(f"  OSM: {len(buildings)} buildings, {len(roads)} roads")
+        canopy = None
+        if terrain:
+            from src.segmentation.terrain import AreaCanopy
+            print(f"  Elevation data for {area_name} (DGM1, DOM1, bDOM20 -> nDOM1, nDOM20; written to data/terrain/) ...")
+            canopy = AreaCanopy(area_name, area)
 
         for size in sizes:
             tiles = tiles_for_area(area, size)
             tile_dir = OUTPUT_DIR / area_name / f"{size}m"
-            seg_dir = OUTPUT_DIR / "segments" / f"{size}m"
+            seg_dir = OUTPUT_DIR / "segments" / _size_dir(size, vegetation_model)
             print(f"\n--- {area_name} @ {size}m: segmenting {len(tiles)} tile(s) [{vegetation_model}] ---")
 
             size_t0 = time.perf_counter()
@@ -1123,7 +1271,7 @@ def cmd_segment(vegetation_model: str = DEFAULT_VEGETATION_MODEL, tile_size_m: i
 
                 tile_t0 = time.perf_counter()
                 img = np.array(Image.open(tile_path).convert("RGB"))
-                tree_mask = mask_fn(img)
+                tree_mask = None if terrain else mask_fn(img)
                 stem = f"{base_stem}_{vegetation_model}"
 
                 # Baumkataster enrichment: tile clip → dominant genus → species allometry
@@ -1140,21 +1288,44 @@ def cmd_segment(vegetation_model: str = DEFAULT_VEGETATION_MODEL, tile_size_m: i
                     genus = tile_dominant_genus(bk_tile)
                     max_r = CROWN_RADIUS_BY_GENUS.get(genus, MAX_CROWN_RADIUS_M) if genus else MAX_CROWN_RADIUS_M
 
+                if terrain:
+                    # Crowns from nDOM treetops + watershed, heights measured from the nDOM.
+                    # tree_id offset keeps ids unique across tiles (the shadow step borrows
+                    # neighbouring crowns that overhang a tile edge).
+                    from src.segmentation.terrain import segment_tile
+                    tree_mask, tree_gdf = segment_tile(
+                        canopy, t, img.shape[:2],
+                        tile_id_offset=(t["ix"] * 1000 + t["iy"]) * 10_000,
+                        vegetation_model=vegetation_model, dominant_genus=genus,
+                    )
+
                 npy_path, png_path = save_segmentation(
                     img, t, buildings, roads, tree_mask,
                     out_dir=seg_dir, stem=stem,
                 )
-                # Split oversized components before the BK join: a merged blob has one
-                # centroid, so it can claim only one of the several catalogued trees it
-                # actually covers, and its inflated area inflates the allometric height
-                # that gets scored against that single tree's measurement.
-                tree_gdf = vectorize_trees(
-                    tree_mask, t, vegetation_model,
-                    dominant_genus=genus, max_crown_radius_m=max_r,
-                    apply_watershed=True,
-                )
-                if bk_tile is not None:
+                if not terrain:
+                    # Split oversized components before the BK join: a merged blob has one
+                    # centroid, so it can claim only one of the several catalogued trees it
+                    # actually covers, and its inflated area inflates the allometric height
+                    # that gets scored against that single tree's measurement.
+                    tree_gdf = vectorize_trees(
+                        tree_mask, t, vegetation_model,
+                        dominant_genus=genus, max_crown_radius_m=max_r,
+                        apply_watershed=True,
+                    )
+                if bk_tile is not None and len(tree_gdf) > 0:
+                    allometric = tree_gdf.set_index("tree_id")["allometric_height_m"] if terrain else None
                     tree_gdf = enrich_from_baumkataster(tree_gdf, bk_tile)
+                    if terrain:
+                        # enrich_from_baumkataster seeds allometric_height_m from height_m,
+                        # which here is the nDOM; restore the true allometric estimate for
+                        # unmatched crowns and label their height source as measured-by-nDOM.
+                        unmatched = (tree_gdf["height_source"] != "measured").to_numpy()
+                        tree_gdf.loc[unmatched, "allometric_height_m"] = (
+                            tree_gdf.loc[unmatched, "tree_id"].map(allometric).to_numpy())
+                        tree_gdf.loc[unmatched, "height_source"] = "ndom"
+                elif terrain and len(tree_gdf) > 0:
+                    tree_gdf["height_source"] = "ndom"
                 fgb_path = seg_dir / f"{stem}_trees.fgb"
                 tree_gdf.to_file(fgb_path, driver="FlatGeobuf")
                 tile_elapsed = time.perf_counter() - tile_t0
@@ -1171,20 +1342,29 @@ def cmd_segment(vegetation_model: str = DEFAULT_VEGETATION_MODEL, tile_size_m: i
             if merged_path:
                 print(f"  merged → {merged_path.name}")
                 merged = gpd.read_file(merged_path)
-                if "allometric_height_m" in merged.columns and "height_source" in merged.columns:
+                # For BK-matched crowns height_m is the registry height, so score the model's
+                # own estimate against it: allometric for image models, nDOM for terrain.
+                est_col = "ndom_height_m" if terrain else "allometric_height_m"
+                if est_col in merged.columns and "height_source" in merged.columns:
                     m = merged[merged["height_source"] == "measured"]
                     if len(m) > 0:
-                        err = m["allometric_height_m"] - m["height_m"]
+                        err = m[est_col] - m["height_m"]
                         bias = err.mean()
                         rmse = (err ** 2).mean() ** 0.5
                         mae  = err.abs().mean()
-                        print(f"  height validation (n={len(m)} BK-matched): "
+                        print(f"  height validation, {est_col} (n={len(m)} BK-matched): "
                               f"bias={bias:+.1f} m  MAE={mae:.1f} m  RMSE={rmse:.1f} m")
-                records = _save_tile_summary(area_name, seg_dir, merged, bk_gdf, size)
-                _save_tile_summary_pct(area_name, seg_dir, records, size)
-                _save_watershed_comparison(area_name, seg_dir, size, vegetation_model)
-                _save_height_comparison(area_name, seg_dir, merged, size)
-                _save_location_map(area_name, seg_dir, merged, bk_gdf, size)
+                # Summary figures carry no model in their names; keep the default model's names
+                # as they are and tag every other model so its run cannot overwrite them.
+                tag = "" if vegetation_model == DEFAULT_VEGETATION_MODEL else f"_{vegetation_model}"
+                records = _save_tile_summary(area_name, seg_dir, merged, bk_gdf, size, file_tag=tag)
+                _save_tile_summary_pct(area_name, seg_dir, records, size, file_tag=tag)
+                if not terrain:   # compares the distance-transform watershed, which terrain does not use
+                    _save_watershed_comparison(area_name, seg_dir, size, vegetation_model)
+                _save_height_comparison(area_name, seg_dir, merged, size, file_tag=tag)
+                _save_location_map(area_name, seg_dir, merged, bk_gdf, size, file_tag=tag)
+                if terrain:   # the render dissolves touching crowns; this keeps the split visible
+                    _save_terrain_crowns(area_name, seg_dir, merged, bk_gdf, size, canopy)
 
 
 def cmd_compare(area_filter: str | None = None) -> None:
@@ -1197,7 +1377,7 @@ def cmd_compare(area_filter: str | None = None) -> None:
     # Load all models once up front
     print("Loading models...")
     models = {}
-    for name in VEGETATION_MODELS:
+    for name in IMAGE_MODELS:
         if name == "vari":
             continue
         loaded, _ = _load_vegetation_model(name)
@@ -1222,7 +1402,7 @@ def cmd_compare(area_filter: str | None = None) -> None:
             img = np.array(Image.open(tile_path).convert("RGB"))
             result = compare_vegetation(
                 img,
-                methods=VEGETATION_MODELS,
+                methods=IMAGE_MODELS,
                 out_dir=seg_dir,
                 stem=stem,
                 models=models,
@@ -1274,7 +1454,7 @@ def cmd_compare_sizes(
         masks: dict[int, np.ndarray] = {}
         tree_counts: dict[int, int] = {}
         for size in TILE_SIZES_M:
-            seg_dir = OUTPUT_DIR / "segments" / f"{size}m"
+            seg_dir = OUTPUT_DIR / "segments" / _size_dir(size, vegetation_model)
             fgb_files = sorted(seg_dir.glob(f"{area_name}_*_{vegetation_model}_trees.fgb")) if seg_dir.exists() else []
             if not fgb_files:
                 print(f"  {size:>4}m  [no data — run 'segment' first]")
@@ -1374,9 +1554,19 @@ def cmd_shadow(
     for area_name, _ in areas.items():
         for size in sizes:
             tiles = tiles_for_area(AREAS[area_name], size)
-            shadow_dir = OUTPUT_DIR / "shadows" / f"{size}m"
-            seg_dir = OUTPUT_DIR / "segments" / f"{size}m"
+            shadow_dir = OUTPUT_DIR / "shadows" / _size_dir(size, vegetation_model)
+            seg_dir = OUTPUT_DIR / "segments" / _size_dir(size, vegetation_model)
             print(f"\n--- {area_name} @ {size}m: {len(tiles)} tile(s) ---")
+
+            # terrain keeps each crown in the tile holding its treetop, so a crown can overhang
+            # into the next tile; gather all of them so every tile casts the parts it contains.
+            area_crowns = None
+            if vegetation_model == "terrain":
+                import pandas as pd
+                parts = [gpd.read_file(p) for p in sorted(seg_dir.glob(f"{area_name}_tile_*_terrain_trees.fgb"))]
+                parts = [p for p in parts if len(p)]
+                if parts:
+                    area_crowns = gpd.GeoDataFrame(pd.concat(parts, ignore_index=True), crs=parts[0].crs)
 
             size_t0 = time.perf_counter()
             processed = 0
@@ -1397,7 +1587,14 @@ def cmd_shadow(
                 img = np.array(Image.open(img_path).convert("RGB"))
 
                 fgb_path = seg_dir / f"{stem}_{vegetation_model}_trees.fgb"
-                tree_gdf_shadow = gpd.read_file(fgb_path) if fgb_path.exists() else None
+                if area_crowns is not None:
+                    from shapely.geometry import box as _box
+                    from pyproj import Transformer as _Tr
+                    _tu = _Tr.from_crs("EPSG:4326", "EPSG:25832", always_xy=True)
+                    tb = _box(*_tu.transform(t["west"], t["south"]), *_tu.transform(t["east"], t["north"]))
+                    tree_gdf_shadow = area_crowns[area_crowns.intersects(tb)]
+                else:
+                    tree_gdf_shadow = gpd.read_file(fgb_path) if fgb_path.exists() else None
                 shadow_mask = cast_tree_shadows(seg_map, t, when, tree_gdf=tree_gdf_shadow)
                 coverage_pct = shadow_mask.mean() * 100
 
@@ -1499,8 +1696,8 @@ def cmd_status(
             tiles = tiles_for_area(AREAS[area_name], size)
             total = len(tiles)
             tile_dir = OUTPUT_DIR / area_name / f"{size}m"
-            seg_dir = OUTPUT_DIR / "segments" / f"{size}m"
-            shadow_dir = OUTPUT_DIR / "shadows" / f"{size}m"
+            seg_dir = OUTPUT_DIR / "segments" / _size_dir(size, vegetation_model)
+            shadow_dir = OUTPUT_DIR / "shadows" / _size_dir(size, vegetation_model)
             n_tiles = sum(
                 1 for t in tiles
                 if (tile_dir / f"{area_name}_tile_{t['ix']}_{t['iy']}.png").exists()
@@ -1516,11 +1713,11 @@ def cmd_status(
 # keeps a merged layer, a render or a figure structurally unreachable from this command.
 CLEANUP_CATEGORIES = {
     "ortho":      ("{area}/{size}m",   "{area}_tile_{ix}_{iy}.png",                     "orthophoto tiles"),
-    "mask":       ("segments/{size}m", "{area}_tile_{ix}_{iy}_{model}_seg.npy",          "segmentation masks"),
-    "overlay":    ("segments/{size}m", "{area}_tile_{ix}_{iy}_{model}_seg_overlay.png",  "segmentation overlays"),
-    "trees":      ("segments/{size}m", "{area}_tile_{ix}_{iy}_{model}_trees.fgb",        "per-tile tree polygons"),
-    "shadow_png": ("shadows/{size}m",  "{area}_tile_{ix}_{iy}_{model}_shadow.png",       "shadow overlays"),
-    "shadow_fgb": ("shadows/{size}m",  "{area}_tile_{ix}_{iy}_{model}_shadow.fgb",       "per-tile shadow polygons"),
+    "mask":       ("segments/{sizedir}", "{area}_tile_{ix}_{iy}_{model}_seg.npy",          "segmentation masks"),
+    "overlay":    ("segments/{sizedir}", "{area}_tile_{ix}_{iy}_{model}_seg_overlay.png",  "segmentation overlays"),
+    "trees":      ("segments/{sizedir}", "{area}_tile_{ix}_{iy}_{model}_trees.fgb",        "per-tile tree polygons"),
+    "shadow_png": ("shadows/{sizedir}",  "{area}_tile_{ix}_{iy}_{model}_shadow.png",       "shadow overlays"),
+    "shadow_fgb": ("shadows/{sizedir}",  "{area}_tile_{ix}_{iy}_{model}_shadow.fgb",       "per-tile shadow polygons"),
 }
 
 
@@ -1534,7 +1731,7 @@ def _cleanup_candidates(area_name: str, vegetation_model: str, size: int, catego
     found = {}
     for cat in categories:
         subdir, fname, _ = CLEANUP_CATEGORIES[cat]
-        d = OUTPUT_DIR / subdir.format(area=area_name, size=size)
+        d = OUTPUT_DIR / subdir.format(area=area_name, size=size, sizedir=_size_dir(size, vegetation_model))
         paths = (
             d / fname.format(area=area_name, ix=t["ix"], iy=t["iy"], model=vegetation_model)
             for t in tiles
@@ -1584,7 +1781,7 @@ def cmd_cleanup(
     for area_name in areas:
         print(f"\n{area_name}  (model: {vegetation_model})")
         for size in sizes:
-            seg_dir = OUTPUT_DIR / "segments" / f"{size}m"
+            seg_dir = OUTPUT_DIR / "segments" / _size_dir(size, vegetation_model)
             merged = seg_dir / f"{area_name}_{vegetation_model}_trees_merged.fgb"
             if not merged.exists() or merged.stat().st_size == 0:
                 print(f"  {size:>4}m  SKIP — no merged trees layer, run 'segment' first")
@@ -1666,7 +1863,7 @@ def cmd_diurnal(
             continue
 
         stem = f"{area_name}_tile_{ix}_{iy}"
-        seg_dir = OUTPUT_DIR / "segments" / f"{size}m"
+        seg_dir = OUTPUT_DIR / "segments" / _size_dir(size, vegetation_model)
         seg_path = seg_dir / f"{stem}_{vegetation_model}_seg.npy"
         fgb_path = seg_dir / f"{stem}_{vegetation_model}_trees.fgb"
         img_path = OUTPUT_DIR / area_name / f"{size}m" / f"{stem}.png"
@@ -1683,7 +1880,7 @@ def cmd_diurnal(
         tree_gdf = gpd.read_file(fgb_path) if fgb_path.exists() else None
         lat, lon = _tile_center(tile)
 
-        diurnal_dir = OUTPUT_DIR / "shadows" / f"{size}m" / "diurnal"
+        diurnal_dir = OUTPUT_DIR / "shadows" / _size_dir(size, vegetation_model) / "diurnal"
 
         print(f"\n{area_name} tile ({ix},{iy}) @ {size}m — {date}")
         print(f"  {'Hour UTC':>8}  {'Elev (°)':>8}  {'Az (°)':>8}  {'Shadow %':>9}")
@@ -1719,8 +1916,8 @@ def cmd_merge(
     for area_name in areas:
         for size in sizes:
             dirs = {
-                "trees": OUTPUT_DIR / "segments" / f"{size}m",
-                "shadow": OUTPUT_DIR / "shadows" / f"{size}m",
+                "trees": OUTPUT_DIR / "segments" / _size_dir(size, vegetation_model),
+                "shadow": OUTPUT_DIR / "shadows" / _size_dir(size, vegetation_model),
             }
             for layer in layers:
                 out_dir = dirs[layer]
@@ -1733,6 +1930,30 @@ def cmd_merge(
                     n_files = len(list(dirs[layer].glob(f"{area_name}_tile_*_{vegetation_model}_{layer}.fgb"))) if dirs[layer].exists() else 0
                     reason = "all tile FGBs are empty" if n_files > 0 else "no tile FGBs found — run segment/shadow first"
                     print(f"  {area_name} @ {size}m [{layer}]: {reason}")
+
+
+def _shadow_time_label(shadow_gdf, area: dict) -> str:
+    """'2026-06-21 12:00 UTC (14:00 CEST) — sun 60.1° high, azimuth 206°' from a shadow layer.
+
+    Reads the datetime_utc the shadow step stored on every polygon, so the label always
+    matches the shadows drawn rather than whatever time the render happens to run.
+    """
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    from src.shadow.solar import sun_position
+
+    if shadow_gdf is None or "datetime_utc" not in shadow_gdf.columns or len(shadow_gdf) == 0:
+        return "shadow time unknown"
+    stamps = sorted(set(shadow_gdf["datetime_utc"].dropna().astype(str)))
+    if len(stamps) != 1:
+        return f"shadow times: {', '.join(stamps)}"
+    when = dt.datetime.fromisoformat(stamps[0].replace("Z", "+00:00"))
+    local = when.astimezone(ZoneInfo("Europe/Berlin"))
+    lat = (area["north"] + area["south"]) / 2
+    lon = (area["east"] + area["west"]) / 2
+    az, el = sun_position(lat, lon, when)
+    return (f"shadows for {when:%Y-%m-%d %H:%M} UTC ({local:%H:%M %Z}) — "
+            f"sun {el:.1f}° high, azimuth {az:.0f}°")
 
 
 def cmd_render(
@@ -1770,8 +1991,8 @@ def cmd_render(
         buildings_gdf = gpd.read_file(buildings_path) if buildings_path.exists() else None
 
         for size in sizes:
-            seg_dir = OUTPUT_DIR / "segments" / f"{size}m"
-            shadow_dir = OUTPUT_DIR / "shadows" / f"{size}m"
+            seg_dir = OUTPUT_DIR / "segments" / _size_dir(size, vegetation_model)
+            shadow_dir = OUTPUT_DIR / "shadows" / _size_dir(size, vegetation_model)
             trees_path = seg_dir / f"{area_name}_{vegetation_model}_trees_merged.fgb"
             shadow_path = shadow_dir / f"{area_name}_{vegetation_model}_shadow_merged.fgb"
 
@@ -1783,7 +2004,13 @@ def cmd_render(
             shadow_gdf = gpd.read_file(shadow_path) if shadow_path.exists() and shadow_path.stat().st_size > 0 else None
 
             # Dissolve for rendering only — on-disk FGBs with attributes are unchanged
-            trees_render  = _dissolve_for_render(trees_gdf) if len(trees_gdf) > 0 else trees_gdf
+            # Dissolving hides tile seams and watershed ridges in image-model crowns. Terrain
+            # crowns are whole (never cut at tile edges) and their splits are the result, so
+            # draw them as delineated — dissolving would fuse the park into one shape.
+            if vegetation_model == "terrain" or len(trees_gdf) == 0:
+                trees_render = trees_gdf
+            else:
+                trees_render = _dissolve_for_render(trees_gdf)
             shadow_render = _dissolve_for_render(shadow_gdf) if shadow_gdf is not None and len(shadow_gdf) > 0 else shadow_gdf
 
             # --- Figure 1: post-segmentation ---
@@ -1792,7 +2019,7 @@ def cmd_render(
             if buildings_gdf is not None and len(buildings_gdf) > 0:
                 buildings_gdf.plot(ax=ax, facecolor="#d94747", edgecolor="none", alpha=0.55, zorder=2)
             if len(trees_render) > 0:
-                trees_render.plot(ax=ax, facecolor="#267326", edgecolor="#90ee90", linewidth=0.4, alpha=0.65, zorder=4)
+                trees_render.plot(ax=ax, facecolor="#267326", edgecolor=("#c5f5c5" if vegetation_model == "terrain" else "#90ee90"), linewidth=(0.3 if vegetation_model == "terrain" else 0.4), alpha=0.65, zorder=4)
             ax.set_xlim(west_m, east_m)
             ax.set_ylim(south_m, north_m)
             ax.set_xlabel("Easting (m, EPSG:25832)")
@@ -1815,12 +2042,13 @@ def cmd_render(
                 if buildings_gdf is not None and len(buildings_gdf) > 0:
                     buildings_gdf.plot(ax=ax, facecolor="#d94747", edgecolor="none", alpha=0.55, zorder=2)
                 shadow_render.plot(ax=ax, facecolor="#1a1a4d", edgecolor="none", alpha=0.50, zorder=3)
-                trees_render.plot(ax=ax, facecolor="#267326", edgecolor="#90ee90", linewidth=0.4, alpha=0.65, zorder=4)
+                trees_render.plot(ax=ax, facecolor="#267326", edgecolor=("#c5f5c5" if vegetation_model == "terrain" else "#90ee90"), linewidth=(0.3 if vegetation_model == "terrain" else 0.4), alpha=0.65, zorder=4)
                 ax.set_xlim(west_m, east_m)
                 ax.set_ylim(south_m, north_m)
                 ax.set_xlabel("Easting (m, EPSG:25832)")
                 ax.set_ylabel("Northing (m, EPSG:25832)")
-                ax.set_title(f"{area_name} @ {size}m tiles — segmentation + shadows [{vegetation_model}]", fontsize=11)
+                ax.set_title(f"{area_name} @ {size}m tiles — segmentation + shadows [{vegetation_model}]"
+                             f"\n{_shadow_time_label(shadow_gdf, area)}", fontsize=11)
                 legend = [
                     mpatches.Patch(color="#267326", label=f"Trees ({len(trees_gdf)})"),
                     mpatches.Patch(color="#d94747", label=f"Buildings ({len(buildings_gdf) if buildings_gdf is not None else 0})"),
@@ -1969,6 +2197,7 @@ if __name__ == "__main__":
     )
     seg.add_argument("--tile-size", type=int, default=None, metavar="M", help="Single tile size in metres")
     seg.add_argument("--all-sizes", action="store_true", help=f"Segment for all TILE_SIZES_M {TILE_SIZES_M}")
+    seg.add_argument("--area", default=None, help="Limit to a single area name (default: all areas)")
 
     cmp = sub.add_parser("compare", help="compare models | compare sizes")
     cmp_sub = cmp.add_subparsers(dest="compare_command")
@@ -2129,7 +2358,8 @@ if __name__ == "__main__":
     if args.command == "download":
         cmd_download(dry_run=args.dry_run, tile_size_m=args.tile_size, all_sizes=args.all_sizes)
     elif args.command == "segment":
-        cmd_segment(vegetation_model=args.vegetation_model, tile_size_m=args.tile_size, all_sizes=args.all_sizes)
+        cmd_segment(vegetation_model=args.vegetation_model, tile_size_m=args.tile_size,
+                    all_sizes=args.all_sizes, area_filter=args.area)
     elif args.command == "compare":
         if args.compare_command == "sizes":
             cmd_compare_sizes(

@@ -22,3 +22,5 @@ shapely
 pyproj
 osmnx
 pysolar
+# Terrain model (--vegetation-model terrain): read bDOM point-cloud tiles
+laspy[lazrs]

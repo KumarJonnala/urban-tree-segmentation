@@ -50,6 +50,36 @@ MIN_SUN_ELEVATION_DEG = 5.0
 # the shadow cast by a low sun (length grows as 1/tan(elevation)).
 MAX_SHADOW_FACTOR = 5.0
 
+# --- Terrain model: crowns and heights from elevation data (src/segmentation/terrain.py) ---
+# Selected with `--vegetation-model terrain`. An alternative to the image models, not a
+# replacement: TCD SegFormer stays the default. Crowns come from treetops in the nDOM
+# (bDOM20 − DGM1), the vegetation mask from the bDOM's own NDVI, heights are measured.
+
+# Per-area DGM1 / bDOM20 / NDVI rasters (shared with test_notebooks/terrain_models.ipynb)
+TERRAIN_DIR       = Path(__file__).resolve().parents[1] / "data" / "terrain"
+# Raw bDOM LAZ tiles, ~260 MB per 2 x 2 km tile — kept in the gitignored cache/
+TERRAIN_CACHE_DIR = Path(__file__).resolve().parents[1] / "cache" / "lvermgeo"
+
+WCS_DGM1_URL     = "https://www.geodatenportal.sachsen-anhalt.de/ows_WCS_ST_DGM1"
+WCS_DOM1_URL     = "https://geodatenportal.sachsen-anhalt.de/ows_WCS_ST_DOM1"
+BDOM_PAGE_URL    = "https://www.lvermgeo.sachsen-anhalt.de/de/gdp-bdom20.html"
+BDOM_PREPARE_URL = "https://www.lvermgeo.sachsen-anhalt.de/de/mod/4,1974,501/ajax/1/prepare/?"
+
+# Vegetation = NDVI above this AND nDOM above TERRAIN_MIN_HEIGHT_M. On ovgu_bbox
+# (July 2024 flight) thresholds 0.10–0.25 gave near-identical results; early-season
+# flights with partial leaf-out may need a lower value.
+TERRAIN_NDVI_MIN       = 0.20
+TERRAIN_MIN_HEIGHT_M   = 2.5
+# Treetops: local maxima of the nDOM smoothed with this Gaussian sigma, at least
+# TERRAIN_TREETOP_MIN_DIST_M apart and TERRAIN_TREETOP_MIN_HEIGHT_M tall. A smaller
+# distance finds more trees in dense canopy at the risk of splitting large crowns.
+TERRAIN_SMOOTH_SIGMA_M       = 0.6
+TERRAIN_TREETOP_MIN_DIST_M   = 2.0
+TERRAIN_TREETOP_MIN_HEIGHT_M = 3.0
+# Crowns are delineated on a window padded by this margin and kept by the tile that
+# holds their treetop, so crowns on tile edges are neither cut nor counted twice.
+TERRAIN_TILE_MARGIN_M  = 15.0
+
 # Optional Baumkataster GeoPackage for enriching tree FGBs with measured heights/species.
 # Set to None to disable enrichment (pipeline runs without it).
 BAUMKATASTER_PATH = Path(__file__).resolve().parents[1] / "references" / "Baeume_SFM_2026.gpkg"
