@@ -309,3 +309,21 @@ AREAS = {
     #     "north": 52.3,
     # },
 }
+# --- Shadow validation against the orthophotos (src/validation/) ---
+
+# LVermGeo tile index of past flight cycles; BFDATUM is the flight date of each 2 km tile.
+DOP_ARCHIVE_URL = ("https://www.geodatenportal.sachsen-anhalt.de/mapapps/Daten/data/"
+                   "Downloadportal/DOP20_{cycle}.geojson")
+# Flight cycle the SAVED tiles come from. The WMS always serves the newest flight (1 May 2026
+# as of Dec 2026), so re-downloading tiles changes the imagery and this must change with it.
+DOP_CYCLE = {"ovgu_bbox": "24_25", "ovgu_bbox2": "24_25"}
+
+VALIDATION_DIR = Path(__file__).resolve().parents[1] / "data" / "validation"
+VALIDATION_RES_M = 0.4            # common grid for photo, heights and predictions
+VALIDATION_GROUND_MAX_M = 0.5     # nDOM below this counts as open ground
+VALIDATION_MAX_TREE_M = 30.0      # ground a tree this tall outside the area could shade is not scored
+VALIDATION_TOLERANCE_M = 1.0      # positional slack in the tolerant precision / recall
+# Observed shadow: weight of the blue-ratio cue relative to darkness, and the half-width
+# (in the same standardised units) of the band around the threshold left "uncertain".
+SHADOW_BLUE_WEIGHT = 0.5
+SHADOW_UNCERTAIN_BAND = 0.25

@@ -1,0 +1,183 @@
+{
+  "area": "ovgu_bbox",
+  "tile_size": 250,
+  "date": "2024-07-21",
+  "used_utc": "07:56",
+  "time_utc": "07:56",
+  "time_low": "07:54",
+  "time_high": "07:58",
+  "sun_azimuth": 109.1474266284646,
+  "sun_elevation": 39.583103386973534,
+  "timing_corr": 0.3451859236860695,
+  "timing_per_tile": [
+    {
+      "tile": "0_0",
+      "time_utc": "07:26",
+      "corr": 0.172,
+      "n_px": 58213
+    },
+    {
+      "tile": "0_1",
+      "time_utc": "08:00",
+      "corr": 0.32,
+      "n_px": 51018
+    },
+    {
+      "tile": "0_2",
+      "time_utc": "07:58",
+      "corr": 0.413,
+      "n_px": 26240
+    },
+    {
+      "tile": "0_3",
+      "time_utc": "07:54",
+      "corr": 0.526,
+      "n_px": 39414
+    },
+    {
+      "tile": "1_0",
+      "time_utc": "07:58",
+      "corr": 0.251,
+      "n_px": 75801
+    },
+    {
+      "tile": "1_1",
+      "time_utc": "07:54",
+      "corr": 0.377,
+      "n_px": 43893
+    },
+    {
+      "tile": "1_2",
+      "time_utc": "07:02",
+      "corr": 0.0,
+      "n_px": 7186
+    },
+    {
+      "tile": "1_3",
+      "time_utc": "08:00",
+      "corr": 0.438,
+      "n_px": 30046
+    },
+    {
+      "tile": "2_0",
+      "time_utc": "07:54",
+      "corr": 0.227,
+      "n_px": 77248
+    },
+    {
+      "tile": "2_1",
+      "time_utc": "07:54",
+      "corr": 0.325,
+      "n_px": 85198
+    },
+    {
+      "tile": "2_2",
+      "time_utc": "07:58",
+      "corr": 0.529,
+      "n_px": 61257
+    },
+    {
+      "tile": "2_3",
+      "time_utc": "07:56",
+      "corr": 0.405,
+      "n_px": 31424
+    },
+    {
+      "tile": "3_0",
+      "time_utc": "07:58",
+      "corr": 0.032,
+      "n_px": 26357
+    },
+    {
+      "tile": "3_1",
+      "time_utc": "07:50",
+      "corr": 0.26,
+      "n_px": 57239
+    },
+    {
+      "tile": "3_2",
+      "time_utc": "07:58",
+      "corr": 0.426,
+      "n_px": 34057
+    },
+    {
+      "tile": "3_3",
+      "time_utc": "07:52",
+      "corr": 0.19,
+      "n_px": 17108
+    }
+  ],
+  "open_ground_share": 0.40811560401246977,
+  "removed_sunward_edge": 0.05991468817917475,
+  "removed_building_shade": 0.17943647997561454,
+  "removed_uncertain": 0.04179823045424409,
+  "observed_shadow_share": 0.213687233310569,
+  "domain_px": 1557992,
+  "label_check": "pending - label data/validation/labels first",
+  "iou_difference": {
+    "as_shipped": {
+      "diff": 0.07110548624452029,
+      "low": 0.05331622979400236,
+      "high": 0.0887566928094026
+    },
+    "method_only": {
+      "diff": 0.09273953368875221,
+      "low": 0.07202323014116908,
+      "high": 0.10954722325252077
+    }
+  },
+  "error_breakdown": {
+    "tcd_segformer": {
+      "missed": {
+        "building cut-off": 0.3645883932908535,
+        "tile edge": 0.20928936766008516,
+        "length cap": 0.011515272737663229,
+        "height too low": 0.1018658742177901,
+        "crown missing or too small": 0.14656970597479785,
+        "not explained by trees in nDOM": 0.1661713861188102
+      },
+      "false": {
+        "height too high": 0.3938630638882528,
+        "crown shape (flat-top sweep, outline)": 0.40074952386803464,
+        "nDOM also predicts shade": 0.20538741224371254
+      }
+    },
+    "terrain": {
+      "missed": {
+        "building cut-off": 0.41378226617499164,
+        "tile edge": 0.23935635266510225,
+        "length cap": 0.015714046262152195,
+        "height too low": 0.039871773382500836,
+        "crown missing or too small": 0.03890797854508884,
+        "not explained by trees in nDOM": 0.25236758297016426
+      },
+      "false": {
+        "height too high": 0.17166453579223329,
+        "crown shape (flat-top sweep, outline)": 0.5170082522955329,
+        "nDOM also predicts shade": 0.3113272119122338
+      }
+    }
+  },
+  "time_sensitivity": [
+    {
+      "method": "tcd_segformer",
+      "time_utc": "07:54",
+      "iou": 0.48785670260275305
+    },
+    {
+      "method": "terrain",
+      "time_utc": "07:54",
+      "iou": 0.5795871300245573
+    },
+    {
+      "method": "tcd_segformer",
+      "time_utc": "07:58",
+      "iou": 0.49023734723155427
+    },
+    {
+      "method": "terrain",
+      "time_utc": "07:58",
+      "iou": 0.5834669785848343
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>Label shadow points</title>
+<style>body{font:16px system-ui;max-width:560px;margin:24px auto;padding:0 16px}
+img{width:480px;max-width:100%;display:block;margin:12px 0}button{font:inherit;padding:8px 14px;margin-right:6px}</style>
+<h1>Is the ground inside the red circle in shadow?</h1>
+<p>Keys: S = shadow, L = sunlit, U = unclear, Backspace = go back. Progress is kept in this browser.</p>
+<p id="p"></p><img id="i" alt="Aerial photo chip"><div>
+<button onclick="put('shadow')">Shadow (S)</button><button onclick="put('sun')">Sunlit (L)</button>
+<button onclick="put('unclear')">Unclear (U)</button><button onclick="back()">Back</button></div>
+<p><button onclick="save()">Download labels.csv</button> then replace the labels.csv in this folder with it.</p>
+<script>
+const N=200,K='labels:'+location.pathname;let a=JSON.parse(localStorage.getItem(K)||'[]');
+function show(){const k=a.length;document.getElementById('p').textContent=k<N?`Point ${k+1} of ${N}`:'All done. Download the file.';
+document.getElementById('i').src=k<N?`chips/${String(k+1).padStart(3,'0')}.jpg`:'';localStorage.setItem(K,JSON.stringify(a))}
+function put(v){if(a.length<N){a.push(v);show()}}function back(){a.pop();show()}
+function save(){let t='id,label\n';for(let k=0;k<N;k++)t+=`${k+1},${a[k]||''}\n`;
+const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([t],{type:'text/csv'}));l.download='labels.csv';l.click()}
+onkeydown=e=>{const v={s:'shadow',l:'sun',u:'unclear'}[e.key.toLowerCase()];if(v)put(v);if(e.key==='Backspace'){e.preventDefault();back()}};show()
+</script>

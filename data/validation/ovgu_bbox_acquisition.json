@@ -1,0 +1,10 @@
+{
+  "area": "ovgu_bbox",
+  "cycle": "24_25",
+  "date": "2024-07-21",
+  "tiles": {
+    "326805780": "21.07.2024",
+    "326805778": "21.07.2024"
+  },
+  "source": "https://www.geodatenportal.sachsen-anhalt.de/mapapps/Daten/data/Downloadportal/DOP20_24_25.geojson"
+}

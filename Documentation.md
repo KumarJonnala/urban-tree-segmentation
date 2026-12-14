@@ -841,3 +841,66 @@ fitted on all species and crown sizes. Per-species refinement brings R² above 0
 most common broadleaf genera (Tilia 0.665, Quercus rubra 0.691, Styphnolobium 0.769). The
 model is least reliable for conifers (Pinus sylvestris R² = 0.082), where crown shape departs
 fundamentally from the circular broadleaf assumption used for CPA estimation.
+
+---
+
+## 12. Shadow Validation Against the Orthophotos
+
+`python pipeline.py validate-shadows` (`src/validation/`), walkthrough in `test_notebooks/shadow_validation.ipynb`,
+outputs in `data/validation/`.
+
+### 12.1 Acquisition time
+
+| | Value | Source |
+|---|---|---|
+| Date | 2024-07-21 | `BFDATUM` in LVermGeo's 2024/25 DOP20 tile index |
+| Time | 07:56 UTC (95 % interval 07:54-07:58) | best match of building shadows to image darkness |
+| Sun | azimuth 109.1°, elevation 39.6° | pysolar |
+
+The WMS always serves the newest flight (1 May 2026 as of December 2026). Re-downloading tiles therefore changes the
+imagery; `DOP_CYCLE` in `src/config.py` must then be updated. The interval is a tile bootstrap: it covers sampling
+noise, not systematic errors such as building-height bias.
+
+### 12.2 Method
+
+- **Observed shadow:** `z(darkness) + 0.5 · z(ln(blue / red))`, Otsu threshold set separately for vegetated and bare
+  ground (NDVI 0.20); pixels within 0.25 of the threshold are uncertain and not scored.
+- **Scored ground:** nDOM < 0.5 m, outside both methods' canopy and buildings, not shaded by buildings, and not within
+  reach of a 30 m tree beyond the sunward edge of the area. Grid 0.4 m.
+- **Predictions:** the unmodified `cast_tree_shadows`, at the estimated time.
+
+### 12.3 Results: ovgu_bbox @ 250 m
+
+| Prediction | IoU (95 % CI) | Precision | Recall |
+|---|---|---|---|
+| nDOM ray-cast (reference) | 0.79 (0.75-0.82) | 0.82 | 0.95 |
+| Terrain, as shipped | 0.58 (0.54-0.63) | 0.65 | 0.86 |
+| TCD SegFormer, as shipped | 0.51 (0.46-0.57) | 0.59 | 0.79 |
+| Terrain, own heights | 0.58 (0.54-0.62) | 0.64 | 0.86 |
+| TCD SegFormer, own heights | 0.49 (0.44-0.53) | 0.55 | 0.81 |
+
+Terrain beats TCD by 0.07 IoU as shipped (95 % CI 0.05-0.09) and by 0.09 with own heights (0.07-0.11).
+
+**Error sources, as shipped** (each pixel goes to the first cause that explains it, in this order):
+
+| | TCD | Terrain |
+|---|---|---|
+| Missed: building cut-off | 36 % | 41 % |
+| Missed: tile edge | 21 % | 24 % |
+| Missed: length cap | 1 % | 2 % |
+| Missed: height too low | 10 % | 4 % |
+| Missed: crown missing or too small | 15 % | 4 % |
+| Missed: not explained by trees in the nDOM | 17 % | 25 % |
+| False: height too high | 39 % | 17 % |
+| False: crown shape (flat-top sweep) | 40 % | 52 % |
+| False: nDOM also predicts shade | 21 % | 31 % |
+
+**Single trees:** heights derived from the length of isolated shadows agree with the nDOM to about 1.1 m MAE (n = 91
+terrain crowns, 45 TCD crowns).
+
+### 12.4 Limits
+
+One date and one sun position: at 40° elevation the length cap hardly acts, so low-sun shadows are not validated.
+Building shadows are not scored because the pipeline does not model them. The nDOM comes from the same flight and helps
+define the scored ground. The observed mask has been inspected visually, but its accuracy against blind hand labels is
+still pending (`data/validation/labels/ovgu_bbox/label.html`).

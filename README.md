@@ -65,6 +65,10 @@ python pipeline.py compare models
 python pipeline.py compare sizes
 python pipeline.py compare sizes --resolution 0.5 --reference-size 250
 
+# Validate predicted tree shadows against the shadows visible in the orthophotos
+# (needs both TCD and terrain segment outputs; writes to data/validation/)
+python pipeline.py validate-shadows --area ovgu_bbox --tile-size 250
+
 # Tune hyperparameters for a model against a reference
 python pipeline.py tune --model vari --tile 0_0
 
@@ -133,7 +137,8 @@ urban-shadow-analysis/
 │   ├── config.py           # WMS settings, TILE_SIZE_M, TILE_SIZES_M, model defaults
 │   ├── data_preprocessing/ # orthophoto fetching + tiling + OSM building/road fetch
 │   ├── segmentation/       # vegetation models, overlay composition, comparison, tuning
-│   └── shadow/             # solar position, height estimation, shadow casting, viz
+│   ├── shadow/             # solar position, height estimation, shadow casting, viz
+│   └── validation/         # predicted vs photographed shadows (validate-shadows)
 ├── data/
 │   ├── orthophotos/
 │   │   ├── {area}/

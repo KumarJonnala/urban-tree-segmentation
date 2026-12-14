@@ -100,25 +100,6 @@ def _merge_layer(area_name: str, vegetation_model: str, layer: str, out_dir):
     return out_path
 
 
-def _dissolve_for_render(gdf: "gpd.GeoDataFrame", snap_m: float = 0.3) -> "gpd.GeoDataFrame":
-    """Merge touching polygons to remove watershed ridge and tile-boundary seams for rendering.
-
-    buffer(+snap) closes 1-pixel gaps → unary_union merges touching polygons →
-    buffer(-snap) restores the original boundary extent.
-    Returns a geometry-only GeoDataFrame; attributes are not preserved.
-    snap_m=0.3 is just above the 0.2 m/pixel DOP20 resolution.
-    """
-    import geopandas as gpd
-    from shapely.ops import unary_union
-    union = unary_union(gdf.geometry.buffer(snap_m))
-    dissolved = gpd.GeoDataFrame(
-        geometry=gpd.GeoSeries([union], crs=gdf.crs).explode(index_parts=False),
-        crs=gdf.crs,
-    ).reset_index(drop=True)
-    dissolved["geometry"] = dissolved.geometry.buffer(-snap_m)
-    return dissolved
-
-
 def _load_vegetation_model(name: str):
     """Load the requested model and return a callable mask_fn(img) -> bool array."""
     if name == "vari":
@@ -1932,30 +1913,6 @@ def cmd_merge(
                     print(f"  {area_name} @ {size}m [{layer}]: {reason}")
 
 
-def _shadow_time_label(shadow_gdf, area: dict) -> str:
-    """'2026-06-21 12:00 UTC (14:00 CEST) — sun 60.1° high, azimuth 206°' from a shadow layer.
-
-    Reads the datetime_utc the shadow step stored on every polygon, so the label always
-    matches the shadows drawn rather than whatever time the render happens to run.
-    """
-    import datetime as dt
-    from zoneinfo import ZoneInfo
-    from src.shadow.solar import sun_position
-
-    if shadow_gdf is None or "datetime_utc" not in shadow_gdf.columns or len(shadow_gdf) == 0:
-        return "shadow time unknown"
-    stamps = sorted(set(shadow_gdf["datetime_utc"].dropna().astype(str)))
-    if len(stamps) != 1:
-        return f"shadow times: {', '.join(stamps)}"
-    when = dt.datetime.fromisoformat(stamps[0].replace("Z", "+00:00"))
-    local = when.astimezone(ZoneInfo("Europe/Berlin"))
-    lat = (area["north"] + area["south"]) / 2
-    lon = (area["east"] + area["west"]) / 2
-    az, el = sun_position(lat, lon, when)
-    return (f"shadows for {when:%Y-%m-%d %H:%M} UTC ({local:%H:%M %Z}) — "
-            f"sun {el:.1f}° high, azimuth {az:.0f}°")
-
-
 def cmd_render(
     area_filter: str | None = None,
     vegetation_model: str = DEFAULT_VEGETATION_MODEL,
@@ -1964,6 +1921,7 @@ def cmd_render(
 ) -> None:
     """Render merged tree + shadow FGB polygons over the full-area orthophoto and save as PNG."""
     import geopandas as gpd
+    from src.shadow.viz import dissolve_for_render, draw_shadow_render, shadow_time_label
     import matplotlib.patches as mpatches
     import matplotlib.pyplot as plt
     from pyproj import Transformer
@@ -2010,8 +1968,7 @@ def cmd_render(
             if vegetation_model == "terrain" or len(trees_gdf) == 0:
                 trees_render = trees_gdf
             else:
-                trees_render = _dissolve_for_render(trees_gdf)
-            shadow_render = _dissolve_for_render(shadow_gdf) if shadow_gdf is not None and len(shadow_gdf) > 0 else shadow_gdf
+                trees_render = dissolve_for_render(trees_gdf)
 
             # --- Figure 1: post-segmentation ---
             fig, ax = plt.subplots(figsize=(10, 10))
@@ -2036,25 +1993,13 @@ def cmd_render(
             print(f"  {area_name} @ {size}m [seg]:    → {seg_render_path.name}  ({len(trees_gdf)} trees)")
 
             # --- Figure 2: post-shadow ---
-            if shadow_render is not None and len(shadow_render) > 0:
+            if shadow_gdf is not None and len(shadow_gdf) > 0:
                 fig, ax = plt.subplots(figsize=(10, 10))
-                ax.imshow(img, extent=extent, origin="upper", aspect="equal")
-                if buildings_gdf is not None and len(buildings_gdf) > 0:
-                    buildings_gdf.plot(ax=ax, facecolor="#d94747", edgecolor="none", alpha=0.55, zorder=2)
-                shadow_render.plot(ax=ax, facecolor="#1a1a4d", edgecolor="none", alpha=0.50, zorder=3)
-                trees_render.plot(ax=ax, facecolor="#267326", edgecolor=("#c5f5c5" if vegetation_model == "terrain" else "#90ee90"), linewidth=(0.3 if vegetation_model == "terrain" else 0.4), alpha=0.65, zorder=4)
-                ax.set_xlim(west_m, east_m)
-                ax.set_ylim(south_m, north_m)
+                draw_shadow_render(ax, img, extent, trees_gdf, buildings_gdf, shadow_gdf, vegetation_model)
                 ax.set_xlabel("Easting (m, EPSG:25832)")
                 ax.set_ylabel("Northing (m, EPSG:25832)")
                 ax.set_title(f"{area_name} @ {size}m tiles — segmentation + shadows [{vegetation_model}]"
-                             f"\n{_shadow_time_label(shadow_gdf, area)}", fontsize=11)
-                legend = [
-                    mpatches.Patch(color="#267326", label=f"Trees ({len(trees_gdf)})"),
-                    mpatches.Patch(color="#d94747", label=f"Buildings ({len(buildings_gdf) if buildings_gdf is not None else 0})"),
-                    mpatches.Patch(color="#1a1a4d", label=f"Shadows ({len(shadow_gdf)})"),
-                ]
-                ax.legend(handles=legend, loc="lower right", fontsize=9, framealpha=0.85)
+                             f"\n{shadow_time_label(shadow_gdf, area)}", fontsize=11)
                 fig.tight_layout()
                 shadow_render_path = shadow_dir / f"{area_name}_{vegetation_model}_{size}m_shadow_render.png"
                 fig.savefig(shadow_render_path, dpi=150, bbox_inches="tight")
@@ -2158,6 +2103,24 @@ def cmd_species_grid(area_filter: str | None = None) -> None:
         fig.savefig(out, dpi=150, bbox_inches="tight")
         plt.close(fig)
         print(f"  {area_name} → {out.name}")
+
+
+def cmd_validate_shadows(area_filter: str | None = None, tile_size_m: int | None = None,
+                         datetime_utc: str | None = None) -> None:
+    """Score predicted tree shadows against the shadows visible in the saved orthophotos."""
+    import datetime as dt
+    from src.validation.run import validate
+
+    area = area_filter or "ovgu_bbox"
+    if area not in AREAS:
+        print(f"No area named {area!r}. Available: {list(AREAS)}")
+        return
+    when = dt.datetime.fromisoformat(datetime_utc).replace(tzinfo=dt.timezone.utc) if datetime_utc else None
+    print(f"Shadow validation for {area} @ {tile_size_m or TILE_SIZE_M}m")
+    try:
+        validate(area, tile_size_m or TILE_SIZE_M, when)
+    except FileNotFoundError as e:
+        print(f"  {e}")
 
 
 def cmd_all(dry_run: bool = False, vegetation_model: str = DEFAULT_VEGETATION_MODEL, datetime_utc: str | None = None, tile_size_m: int | None = None, all_sizes: bool = False, cleanup: bool = False) -> None:
@@ -2335,6 +2298,12 @@ if __name__ == "__main__":
     diu.add_argument("--tile", default="0_0", metavar="IX_IY", help="Tile index, e.g. '0_0' (default: 0_0)")
     diu.add_argument("--tile-size", type=int, default=None, metavar="M", help="Tile size in metres")
 
+    val = sub.add_parser("validate-shadows", help="Score predicted shadows against shadows in the orthophotos")
+    val.add_argument("--area", default=None, help="Area name (default: ovgu_bbox)")
+    val.add_argument("--tile-size", type=int, default=None, metavar="M", help="Tile size in metres")
+    val.add_argument("--datetime-utc", default=None,
+                     help="Override the acquisition time estimated from building shadows")
+
     all_cmd = sub.add_parser("all", help="Download, segment, and cast shadows")
     all_cmd.add_argument("--dry-run", action="store_true")
     all_cmd.add_argument(
@@ -2398,6 +2367,8 @@ if __name__ == "__main__":
                     keep_masks=args.keep_masks, assume_yes=args.yes)
     elif args.command == "diurnal":
         cmd_diurnal(area_filter=args.area, vegetation_model=args.vegetation_model, date_utc=args.date_utc, tile_key=args.tile, tile_size_m=args.tile_size)
+    elif args.command == "validate-shadows":
+        cmd_validate_shadows(area_filter=args.area, tile_size_m=args.tile_size, datetime_utc=args.datetime_utc)
     elif args.command == "tune":
         cmd_tune(
             model=args.model,
